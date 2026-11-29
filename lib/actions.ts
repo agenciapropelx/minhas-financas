@@ -5,6 +5,8 @@ import { gerarParcelas } from '@/lib/cartao';
 import { sql } from '@/lib/db';
 import { monthName } from '@/lib/months';
 import { iniciarMesParaUsuario } from '@/lib/newMonth';
+import { gerarParcelasMensais } from '@/lib/parcelamento';
+import { fmtBRL } from '@/lib/money';
 import { Budget, Card, MonthRow, Transaction, TxType } from '@/lib/types';
 
 // Toda a segurança de acesso a dados vive aqui: cada action resolve o usuário
@@ -96,6 +98,29 @@ export async function insertTransaction(t: TxInput): Promise<void> {
   await sql`insert into transactions (user_id, month, type, descricao, valor, categoria, dia_vencimento, cartao)
     values (${uid}, ${t.month}, ${t.type}, ${t.descricao}, ${t.valor}, ${t.categoria}, ${t.dia_vencimento},
       ${t.type !== 'entrada' && t.cartao})`;
+}
+
+/**
+ * Despesa parcelada fora do cartão (acordo, carnê): uma linha por mês, ligadas pelo
+ * mesmo `grupo`. Só o 1º mês é iniciado na hora; os demais ganham os fixos ao serem iniciados.
+ */
+export async function insertParcelado(c: {
+  descricao: string; valorParcela: number; parcelas: number; categoria: string; primeiraData: string;
+}): Promise<string> {
+  const uid = await userId();
+  if (!/^\d{4}-\d{2}-\d{2}$/.test(c.primeiraData) || !(c.parcelas >= 2 && c.parcelas <= 48) || !(c.valorParcela > 0)) {
+    throw new Error('Parcelamento inválido');
+  }
+  const parcelas = gerarParcelasMensais({ valorParcela: c.valorParcela, parcelas: c.parcelas, primeiraData: c.primeiraData });
+  await iniciarMesParaUsuario(uid, parcelas[0].month);
+  const grupo = randomUUID();
+  for (const p of parcelas) {
+    await sql`insert into transactions (user_id, month, type, descricao, valor, categoria, dia_vencimento, cartao, parcela, parcelas, grupo)
+      values (${uid}, ${p.month}, 'variavel', ${c.descricao}, ${p.valor}, ${c.categoria}, ${p.dia}, false,
+        ${p.parcela}, ${c.parcelas}, ${grupo})`;
+  }
+  const total = Math.round(c.valorParcela * c.parcelas * 100) / 100;
+  return `${c.parcelas}x de ${fmtBRL(c.valorParcela)} (total ${fmtBRL(total)}), de ${monthName(parcelas[0].month).toLowerCase()} a ${monthName(parcelas[parcelas.length - 1].month).toLowerCase()}`;
 }
 
 export async function updateTransaction(id: string, t: TxInput): Promise<void> {

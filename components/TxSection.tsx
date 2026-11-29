@@ -1,7 +1,7 @@
 'use client';
 import { useState } from 'react';
 import { useQueryClient } from '@tanstack/react-query';
-import { deleteTransaction, insertCompraCartao, insertTransaction, setTransactionPago, updateTransaction } from '@/lib/actions';
+import { deleteGrupo, deleteTransaction, insertCompraCartao, insertParcelado, insertTransaction, setTransactionPago, updateTransaction } from '@/lib/actions';
 import { CATEGORIAS, CATEGORIAS_ENTRADA } from '@/lib/categories';
 import { fmtBRL, parseValorBR } from '@/lib/money';
 import { dataParaMesDia, hojeISO, mesDiaParaData, monthName, rotuloData } from '@/lib/months';
@@ -52,7 +52,8 @@ export default function TxSection({ title, type, txs, color, categoriaPadrao }: 
     // a data define o mês do lançamento (sem data: mês aberto na tela)
     const venc = dataParaMesDia(dia);
     const n = Number(parcelas);
-    if (!editing && !isEntrada && cartao && type === 'variavel' && (!n || n < 1 || n > 48)) { toast('Número de parcelas inválido'); return; }
+    if (!editing && !isEntrada && type === 'variavel' && (!n || n < 1 || n > 48)) { toast('Número de parcelas inválido'); return; }
+    const parceladoForaCartao = !editing && !isEntrada && !cartao && type === 'variavel' && n > 1;
     try {
       if (!editing && !isEntrada && cartao) {
         // compra no cartão: o fechamento define a fatura e as parcelas entram mês a mês
@@ -60,6 +61,14 @@ export default function TxSection({ title, type, txs, color, categoriaPadrao }: 
           descricao: desc.trim(), valorTotal: v, parcelas: type === 'variavel' ? n : 1, categoria: cat,
           type: type === 'fixo' ? 'fixo' : 'variavel', dataCompra: venc ? dia : null, mesBase: venc?.month ?? month,
         });
+        reset();
+        qc.invalidateQueries();
+        toast(msg);
+        return;
+      }
+      if (parceladoForaCartao) {
+        if (!venc) { toast('Escolha a data da 1ª parcela'); return; }
+        const msg = await insertParcelado({ descricao: desc.trim(), valorParcela: v, parcelas: n, categoria: cat, primeiraData: dia });
         reset();
         qc.invalidateQueries();
         toast(msg);
@@ -89,8 +98,14 @@ export default function TxSection({ title, type, txs, color, categoriaPadrao }: 
   }
 
   async function remove(t: Transaction) {
+    if (t.grupo && confirm(`Excluir TODAS as ${t.parcelas} parcelas de "${t.descricao}" (inclusive as de outros meses)?\n\nOK = todas · Cancelar = escolher só esta`)) {
+      await deleteGrupo(t.grupo);
+      if (editing?.id === t.id) reset();
+      qc.invalidateQueries();
+      return;
+    }
     const aviso = t.grupo
-      ? `Excluir a parcela ${t.parcela}/${t.parcelas} de "${t.descricao}"? As outras parcelas continuam (para excluir todas, use a aba Cartão).`
+      ? `Excluir só a parcela ${t.parcela}/${t.parcelas} de "${t.descricao}"? As outras continuam.`
       : `Excluir "${t.descricao}"?`;
     if (!confirm(aviso)) return;
     await deleteTransaction(t.id);
@@ -156,14 +171,15 @@ export default function TxSection({ title, type, txs, color, categoriaPadrao }: 
             : isEntrada ? 'Data do recebimento — o lançamento entra no mês desta data'
               : cartao ? 'Data da compra — o fechamento do cartão define a fatura'
                 : 'Data de vencimento — o lançamento entra no mês desta data'} />
-        <input className="f-val" placeholder="Valor (R$)" value={valor} onChange={e => setValor(e.target.value)} autoComplete="off" />
+        <input className="f-val" placeholder={isEntrada || type === 'fixo' || editing || !(Number(parcelas) > 1) ? 'Valor (R$)' : cartao ? 'Valor total (R$)' : 'Valor de cada parcela'} value={valor} onChange={e => setValor(e.target.value)} autoComplete="off" />
         {!isEntrada && (
           <label className="f-check" title="Pago no cartão de crédito">
             <input type="checkbox" checked={cartao} disabled={!!editing} onChange={e => setCartao(e.target.checked)} /> 💳 Cartão
           </label>
         )}
-        {!isEntrada && cartao && type === 'variavel' && !editing && (
-          <input className="f-dia" type="number" min={1} max={48} placeholder="Parcelas" title="Número de parcelas (cada uma entra numa fatura)"
+        {!isEntrada && type === 'variavel' && !editing && (
+          <input className="f-dia" type="number" min={1} max={48} placeholder="Parcelas"
+            title={cartao ? 'Número de parcelas — cada uma entra numa fatura (o valor é o total da compra)' : 'Número de parcelas, uma por mês (o valor é o de cada parcela)'}
             aria-label="Número de parcelas" value={parcelas} onChange={e => setParcelas(e.target.value)} />
         )}
         <button type="submit">{editing ? 'Salvar' : 'Adicionar'}</button>
