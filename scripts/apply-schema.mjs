@@ -7,7 +7,7 @@ import { fileURLToPath } from 'node:url';
 
 const url = process.env.DATABASE_URL;
 if (!url) { console.error('DATABASE_URL não definida'); process.exit(1); }
-const sql = postgres(url, { prepare: false, max: 1, connect_timeout: 15 });
+const sql = postgres(url, { prepare: false, max: 1, max_pipeline: 1, connect_timeout: 15 });
 
 const schemaPath = process.argv[2] ?? join(dirname(fileURLToPath(import.meta.url)), '..', 'db', 'schema.sql');
 const schema = readFileSync(schemaPath, 'utf8');
