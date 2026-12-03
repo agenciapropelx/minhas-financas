@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest';
-import { dataParaMesDia, hojeISO, mesDiaParaData, rotuloData, monthName, shiftMonth, shortMonth, todayKey } from '@/lib/months';
+import { dataParaMesDia, hojeISO, ordenarPorVencimento, mesDiaParaData, rotuloData, monthName, shiftMonth, shortMonth, todayKey } from '@/lib/months';
 
 describe('shiftMonth', () => {
   it('avança dentro do ano', () => expect(shiftMonth('2026-07', 1)).toBe('2026-08'));
@@ -42,4 +42,19 @@ describe('hojeISO / rotuloData', () => {
   it('cartão com data real', () => expect(rotuloData({ ...base, cartao: true, data_compra: '2026-11-28' })).toBe('28/11'));
   it('cartão sem data real: dia', () => expect(rotuloData({ ...base, cartao: true })).toBe('dia 10'));
   it('sem dia', () => expect(rotuloData({ ...base, dia_vencimento: null })).toBe('—'));
+});
+
+describe('ordenarPorVencimento', () => {
+  it('ordena por dia, sem dia no fim, empates na ordem original', () => {
+    const itens = [
+      { id: 'a', dia_vencimento: 20 }, { id: 'b', dia_vencimento: null },
+      { id: 'c', dia_vencimento: 5 }, { id: 'd', dia_vencimento: 20 }, { id: 'e', dia_vencimento: 12 },
+    ];
+    expect(ordenarPorVencimento(itens).map(i => i.id)).toEqual(['c', 'e', 'a', 'd', 'b']);
+  });
+  it('não altera a lista original', () => {
+    const itens = [{ dia_vencimento: 9 }, { dia_vencimento: 1 }];
+    ordenarPorVencimento(itens);
+    expect(itens[0].dia_vencimento).toBe(9);
+  });
 });

@@ -11,8 +11,6 @@ import { monthName } from '@/lib/months';
 import { gastosPorCategoria, monthTotals } from '@/lib/totals';
 import { Transaction } from '@/lib/types';
 
-const porDia = (a: Transaction, b: Transaction) => (a.dia_vencimento ?? 99) - (b.dia_vencimento ?? 99);
-
 function Lancamentos() {
   const { month } = useMonth();
   const monthRow = useMonthRow(month);
@@ -33,7 +31,7 @@ function Lancamentos() {
   const gastos = Object.entries(gastosPorCategoria(txs)).sort((a, b) => b[1] - a[1]);
   const saidas = monthTotals(txs).saidas;
   const daCategoria = (t: Transaction) => t.type !== 'entrada' && (t.categoria || 'Outros') === cat;
-  const filtrados = cat ? txs.filter(daCategoria).sort(porDia) : txs;
+  const filtrados = cat ? txs.filter(daCategoria) : txs;
   // sem filtro, os itens do cartão não aparecem um a um: entram só pela soma da fatura (detalhe na aba Cartão)
   const itensCartao = txs.filter(t => t.cartao);
   const faturaTotal = monthTotals(txs).cartao.total;

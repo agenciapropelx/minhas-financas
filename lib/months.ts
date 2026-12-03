@@ -52,3 +52,8 @@ export function rotuloData(t: { month: string; dia_vencimento: number | null; ca
   if (t.cartao) return `dia ${t.dia_vencimento}`;
   return `${String(t.dia_vencimento).padStart(2, '0')}/${t.month.split('-')[1]}`;
 }
+
+/** Ordena por dia de vencimento (sem dia vai para o fim); empates mantêm a ordem de entrada. */
+export function ordenarPorVencimento<T extends { dia_vencimento: number | null }>(itens: T[]): T[] {
+  return [...itens].sort((a, b) => (a.dia_vencimento ?? 99) - (b.dia_vencimento ?? 99));
+}

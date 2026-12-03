@@ -4,7 +4,7 @@ import { useQueryClient } from '@tanstack/react-query';
 import { deleteGrupo, deleteTransaction, insertCompraCartao, insertParcelado, insertTransaction, setTransactionPago, updateTransaction } from '@/lib/actions';
 import { CATEGORIAS, CATEGORIAS_ENTRADA } from '@/lib/categories';
 import { fmtBRL, parseValorBR } from '@/lib/money';
-import { dataParaMesDia, hojeISO, mesDiaParaData, monthName, rotuloData } from '@/lib/months';
+import { dataParaMesDia, hojeISO, mesDiaParaData, monthName, ordenarPorVencimento, rotuloData } from '@/lib/months';
 import { Transaction, TxType } from '@/lib/types';
 import { useMonth, useToast } from './Providers';
 
@@ -28,6 +28,7 @@ export default function TxSection({ title, type, txs, color, categoriaPadrao }: 
   const [parcelas, setParcelas] = useState('1');
   const editandoCartao = !!editing?.cartao;
 
+  const ordenadas = ordenarPorVencimento(txs); // sempre por data, não pela ordem de cadastro
   const total = txs.reduce((s, t) => s + Number(t.valor), 0);
 
   function startEdit(t: Transaction) {
@@ -133,7 +134,7 @@ export default function TxSection({ title, type, txs, color, categoriaPadrao }: 
           </thead>
           <tbody>
             {txs.length === 0 && <tr><td colSpan={6} className="empty-row">Nenhum lançamento ainda.</td></tr>}
-            {txs.map(t => (
+            {ordenadas.map(t => (
               <tr key={t.id} className={t.pago ? 'paid' : ''}>
                 <td>
                   {t.descricao}
