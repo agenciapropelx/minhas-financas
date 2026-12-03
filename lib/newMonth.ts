@@ -12,8 +12,11 @@ export async function iniciarMesParaUsuario(uid: string, month: string): Promise
     where user_id = ${uid} and month < ${month} order by month desc limit 1`;
   const prev = prevRows[0] as { month: string; meta: number } | undefined;
 
-  await sql`insert into months (user_id, month, meta) values (${uid}, ${month}, ${prev?.meta ?? 0})
-    on conflict (user_id, month) do nothing`;
+  // atômico: só quem de fato criou o mês copia os fixos (duas telas abrindo ao mesmo
+  // tempo, ou tela + cron, não duplicam lançamentos)
+  const criou = await sql`insert into months (user_id, month, meta) values (${uid}, ${month}, ${prev?.meta ?? 0})
+    on conflict (user_id, month) do nothing returning id`;
+  if (!criou[0]) return { criado: false, copiados: 0 };
 
   let copiados = 0;
   if (prev) {

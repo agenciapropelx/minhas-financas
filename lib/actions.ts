@@ -3,9 +3,10 @@ import { randomUUID } from 'node:crypto';
 import { auth } from '@/auth';
 import { gerarParcelas } from '@/lib/cartao';
 import { sql } from '@/lib/db';
-import { monthName } from '@/lib/months';
+import { monthName, shiftMonth } from '@/lib/months';
 import { iniciarMesParaUsuario } from '@/lib/newMonth';
 import { gerarParcelasMensais } from '@/lib/parcelamento';
+import { dataBrasil } from '@/lib/telegram';
 import { fmtBRL } from '@/lib/money';
 import { Budget, Card, MonthRow, Transaction, TxType } from '@/lib/types';
 
@@ -20,10 +21,35 @@ async function userId(): Promise<string> {
 
 /* ── leitura ── */
 
+/**
+ * O mês atual e o seguinte são iniciados sozinhos (copiando fixos, orçamento e meta),
+ * para a previsão do mês que vem já aparecer sem ninguém clicar em "Iniciar mês".
+ * Idempotente e atômico (ver iniciarMesParaUsuario); outros meses seguem manuais.
+ */
+async function garantirMesAtualESeguinte(uid: string): Promise<void> {
+  const atual = dataBrasil(Date.now() / 1000).month;
+  const seguinte = shiftMonth(atual, 1);
+  const existentes = await sql`select month from months where user_id = ${uid} and month in (${atual}, ${seguinte})`;
+  const tem = new Set(existentes.map(r => r.month as string));
+  if (!tem.has(atual)) await iniciarMesParaUsuario(uid, atual);
+  if (!tem.has(seguinte)) await iniciarMesParaUsuario(uid, seguinte);
+}
+
 export async function getMonthRow(month: string): Promise<MonthRow | null> {
   const uid = await userId();
-  const rows = await sql`select id, month, meta::float as meta, nota from months
+  const atual = dataBrasil(Date.now() / 1000).month;
+  if (month === atual || month === shiftMonth(atual, 1)) await garantirMesAtualESeguinte(uid);
+  const buscar = () => sql`select id, month, meta::float as meta, nota from months
     where user_id = ${uid} and month = ${month}`;
+  let rows = await buscar();
+  if (!rows[0]) {
+    // mês que já tem lançamentos (ex.: parcelas futuras) não pode aparecer como "não iniciado"
+    const comLancamentos = await sql`select 1 from transactions where user_id = ${uid} and month = ${month} limit 1`;
+    if (comLancamentos[0]) {
+      await iniciarMesParaUsuario(uid, month);
+      rows = await buscar();
+    }
+  }
   return (rows[0] as MonthRow | undefined) ?? null;
 }
 
@@ -98,14 +124,30 @@ export async function insertTransaction(t: TxInput): Promise<void> {
   await sql`insert into transactions (user_id, month, type, descricao, valor, categoria, dia_vencimento, cartao)
     values (${uid}, ${t.month}, ${t.type}, ${t.descricao}, ${t.valor}, ${t.categoria}, ${t.dia_vencimento},
       ${t.type !== 'entrada' && t.cartao})`;
+  // custo fixo novo também entra no mês seguinte, se ele já foi iniciado (senão ficaria de fora da previsão)
+  if (t.type === 'fixo') {
+    const prox = shiftMonth(t.month, 1);
+    const iniciado = await sql`select 1 from months where user_id = ${uid} and month = ${prox}`;
+    if (iniciado[0]) {
+      const jaTem = await sql`select 1 from transactions where user_id = ${uid} and month = ${prox}
+        and type = 'fixo' and descricao = ${t.descricao}`;
+      if (!jaTem[0]) {
+        await sql`insert into transactions (user_id, month, type, descricao, valor, categoria, dia_vencimento, cartao)
+          values (${uid}, ${prox}, 'fixo', ${t.descricao}, ${t.valor}, ${t.categoria}, ${t.dia_vencimento}, ${t.cartao})`;
+      }
+    }
+  }
 }
 
 /**
- * Despesa parcelada fora do cartão (acordo, carnê): uma linha por mês, ligadas pelo
- * mesmo `grupo`. Só o 1º mês é iniciado na hora; os demais ganham os fixos ao serem iniciados.
+ * Lançamento parcelado fora do cartão — despesa (acordo, carnê) ou entrada (cliente que
+ * paga em Nx): uma linha por mês, ligadas pelo mesmo `grupo`, todas no mesmo dia da
+ * primeira. Só o 1º mês é iniciado na hora; os demais ganham os fixos ao serem iniciados.
+ * Entrada: `categoria` é a origem e as parcelas nascem como "a receber".
  */
 export async function insertParcelado(c: {
   descricao: string; valorParcela: number; parcelas: number; categoria: string; primeiraData: string;
+  tipo?: 'variavel' | 'entrada';
 }): Promise<string> {
   const uid = await userId();
   if (!/^\d{4}-\d{2}-\d{2}$/.test(c.primeiraData) || !(c.parcelas >= 2 && c.parcelas <= 48) || !(c.valorParcela > 0)) {
@@ -114,9 +156,10 @@ export async function insertParcelado(c: {
   const parcelas = gerarParcelasMensais({ valorParcela: c.valorParcela, parcelas: c.parcelas, primeiraData: c.primeiraData });
   await iniciarMesParaUsuario(uid, parcelas[0].month);
   const grupo = randomUUID();
+  const tipo = c.tipo === 'entrada' ? 'entrada' : 'variavel';
   for (const p of parcelas) {
     await sql`insert into transactions (user_id, month, type, descricao, valor, categoria, dia_vencimento, cartao, parcela, parcelas, grupo)
-      values (${uid}, ${p.month}, 'variavel', ${c.descricao}, ${p.valor}, ${c.categoria}, ${p.dia}, false,
+      values (${uid}, ${p.month}, ${tipo}, ${c.descricao}, ${p.valor}, ${c.categoria}, ${p.dia}, false,
         ${p.parcela}, ${c.parcelas}, ${grupo})`;
   }
   const total = Math.round(c.valorParcela * c.parcelas * 100) / 100;

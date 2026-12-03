@@ -27,6 +27,8 @@ export default function TxSection({ title, type, txs, color, categoriaPadrao }: 
   const [cartao, setCartao] = useState(false);
   const [parcelas, setParcelas] = useState('1');
   const editandoCartao = !!editing?.cartao;
+  // parcelamento: entradas (sempre) e despesas variáveis; custo fixo se repete sozinho
+  const podeParcelar = isEntrada || type === 'variavel';
 
   const ordenadas = ordenarPorVencimento(txs); // sempre por data, não pela ordem de cadastro
   const total = txs.reduce((s, t) => s + Number(t.valor), 0);
@@ -53,8 +55,9 @@ export default function TxSection({ title, type, txs, color, categoriaPadrao }: 
     // a data define o mês do lançamento (sem data: mês aberto na tela)
     const venc = dataParaMesDia(dia);
     const n = Number(parcelas);
-    if (!editing && !isEntrada && type === 'variavel' && (!n || n < 1 || n > 48)) { toast('Número de parcelas inválido'); return; }
-    const parceladoForaCartao = !editing && !isEntrada && !cartao && type === 'variavel' && n > 1;
+    if (!editing && podeParcelar && (!n || n < 1 || n > 48)) { toast('Número de parcelas inválido'); return; }
+    // entrada: o cliente paga em Nx (uma por mês, no mesmo dia); despesa: acordo/carnê fora do cartão
+    const parceladoForaCartao = !editing && podeParcelar && (isEntrada || !cartao) && n > 1;
     try {
       if (!editing && !isEntrada && cartao) {
         // compra no cartão: o fechamento define a fatura e as parcelas entram mês a mês
@@ -69,7 +72,10 @@ export default function TxSection({ title, type, txs, color, categoriaPadrao }: 
       }
       if (parceladoForaCartao) {
         if (!venc) { toast('Escolha a data da 1ª parcela'); return; }
-        const msg = await insertParcelado({ descricao: desc.trim(), valorParcela: v, parcelas: n, categoria: cat, primeiraData: dia });
+        const msg = await insertParcelado({
+          descricao: desc.trim(), valorParcela: v, parcelas: n, categoria: cat, primeiraData: dia,
+          tipo: isEntrada ? 'entrada' : 'variavel',
+        });
         reset();
         qc.invalidateQueries();
         toast(msg);
@@ -172,15 +178,16 @@ export default function TxSection({ title, type, txs, color, categoriaPadrao }: 
             : isEntrada ? 'Data do recebimento — o lançamento entra no mês desta data'
               : cartao ? 'Data da compra — o fechamento do cartão define a fatura'
                 : 'Data de vencimento — o lançamento entra no mês desta data'} />
-        <input className="f-val" placeholder={isEntrada || type === 'fixo' || editing || !(Number(parcelas) > 1) ? 'Valor (R$)' : cartao ? 'Valor total (R$)' : 'Valor de cada parcela'} value={valor} onChange={e => setValor(e.target.value)} autoComplete="off" />
+        <input className="f-val" placeholder={!podeParcelar || editing || !(Number(parcelas) > 1) ? 'Valor (R$)' : cartao ? 'Valor total (R$)' : 'Valor de cada parcela'} value={valor} onChange={e => setValor(e.target.value)} autoComplete="off" />
         {!isEntrada && (
           <label className="f-check" title="Pago no cartão de crédito">
             <input type="checkbox" checked={cartao} disabled={!!editing} onChange={e => setCartao(e.target.checked)} /> 💳 Cartão
           </label>
         )}
-        {!isEntrada && type === 'variavel' && !editing && (
+        {podeParcelar && !editing && (
           <input className="f-dia" type="number" min={1} max={48} placeholder="Parcelas"
-            title={cartao ? 'Número de parcelas — cada uma entra numa fatura (o valor é o total da compra)' : 'Número de parcelas, uma por mês (o valor é o de cada parcela)'}
+            title={isEntrada ? 'Número de parcelas — o cliente paga uma por mês, no mesmo dia da primeira (o valor é o de cada parcela)'
+              : cartao ? 'Número de parcelas — cada uma entra numa fatura (o valor é o total da compra)' : 'Número de parcelas, uma por mês (o valor é o de cada parcela)'}
             aria-label="Número de parcelas" value={parcelas} onChange={e => setParcelas(e.target.value)} />
         )}
         <button type="submit">{editing ? 'Salvar' : 'Adicionar'}</button>
