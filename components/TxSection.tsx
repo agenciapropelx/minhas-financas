@@ -1,11 +1,12 @@
 'use client';
 import { useState } from 'react';
 import { useQueryClient } from '@tanstack/react-query';
-import { deleteGrupo, deleteTransaction, insertCompraCartao, insertParcelado, insertTransaction, setTransactionPago, updateTransaction } from '@/lib/actions';
+import { deleteGrupo, deleteTransaction, insertCompraCartao, insertParcelado, insertTransaction, setTransactionPago } from '@/lib/actions';
 import { CATEGORIAS, CATEGORIAS_ENTRADA } from '@/lib/categories';
 import { fmtBRL, parseValorBR } from '@/lib/money';
-import { dataParaMesDia, hojeISO, mesDiaParaData, monthName, ordenarPorVencimento, rotuloData } from '@/lib/months';
+import { dataParaMesDia, hojeISO, monthName, ordenarPorVencimento, rotuloData } from '@/lib/months';
 import { Transaction, TxType } from '@/lib/types';
+import TxModal from './TxModal';
 import { useMonth, useToast } from './Providers';
 
 export default function TxSection({ title, type, txs, color, categoriaPadrao }: {
@@ -19,32 +20,21 @@ export default function TxSection({ title, type, txs, color, categoriaPadrao }: 
   const { month } = useMonth();
   const qc = useQueryClient();
   const toast = useToast();
-  const [editing, setEditing] = useState<Transaction | null>(null);
+  const [selecionado, setSelecionado] = useState<Transaction | null>(null); // lançamento aberto na janela
   const [desc, setDesc] = useState('');
   const [valor, setValor] = useState('');
   const [cat, setCat] = useState<string>(catInicial);
   const [dia, setDia] = useState(hojeISO); // sempre começa em hoje; dá para mudar para frente ou para trás
   const [cartao, setCartao] = useState(false);
   const [parcelas, setParcelas] = useState('1');
-  const editandoCartao = !!editing?.cartao;
   // parcelamento: entradas (sempre) e despesas variáveis; custo fixo se repete sozinho
   const podeParcelar = isEntrada || type === 'variavel';
 
   const ordenadas = ordenarPorVencimento(txs); // sempre por data, não pela ordem de cadastro
   const total = txs.reduce((s, t) => s + Number(t.valor), 0);
 
-  function startEdit(t: Transaction) {
-    setEditing(t);
-    setDesc(t.descricao);
-    setValor(Number(t.valor).toLocaleString('pt-BR', { minimumFractionDigits: 2 }));
-    setCat(t.categoria ?? catInicial);
-    setDia(t.data_compra ?? mesDiaParaData(t.month, t.dia_vencimento));
-    setCartao(t.cartao);
-    setParcelas('1');
-  }
-
   function reset() {
-    setEditing(null); setDesc(''); setValor(''); setCat(catInicial); setDia(hojeISO()); setCartao(false); setParcelas('1');
+    setDesc(''); setValor(''); setCat(catInicial); setDia(hojeISO()); setCartao(false); setParcelas('1');
   }
 
   async function submit(e: React.FormEvent) {
@@ -55,11 +45,11 @@ export default function TxSection({ title, type, txs, color, categoriaPadrao }: 
     // a data define o mês do lançamento (sem data: mês aberto na tela)
     const venc = dataParaMesDia(dia);
     const n = Number(parcelas);
-    if (!editing && podeParcelar && (!n || n < 1 || n > 48)) { toast('Número de parcelas inválido'); return; }
+    if (podeParcelar && (!n || n < 1 || n > 48)) { toast('Número de parcelas inválido'); return; }
     // entrada: o cliente paga em Nx (uma por mês, no mesmo dia); despesa: acordo/carnê fora do cartão
-    const parceladoForaCartao = !editing && podeParcelar && (isEntrada || !cartao) && n > 1;
+    const parceladoForaCartao = podeParcelar && (isEntrada || !cartao) && n > 1;
     try {
-      if (!editing && !isEntrada && cartao) {
+      if (!isEntrada && cartao) {
         // compra no cartão: o fechamento define a fatura e as parcelas entram mês a mês
         const msg = await insertCompraCartao({
           descricao: desc.trim(), valorTotal: v, parcelas: type === 'variavel' ? n : 1, categoria: cat,
@@ -82,18 +72,16 @@ export default function TxSection({ title, type, txs, color, categoriaPadrao }: 
         return;
       }
       const row = {
-        // cartão em edição mantém a fatura e a data da compra; o resto segue a data escolhida
-        month: editandoCartao && cartao ? editing!.month : venc?.month ?? month,
+        month: venc?.month ?? month,
         type, descricao: desc.trim(), valor: v, categoria: cat,
-        dia_vencimento: editandoCartao && cartao ? editing!.dia_vencimento : venc?.dia ?? null,
-        cartao: !isEntrada && cartao,
+        dia_vencimento: venc?.dia ?? null,
+        cartao: false,
       };
-      if (editing) await updateTransaction(editing.id, row);
-      else await insertTransaction(row);
+      await insertTransaction(row);
       reset();
       qc.invalidateQueries();
       const noutroMes = row.month !== month ? ` em ${monthName(row.month).toLowerCase()}` : '';
-      toast((editing ? 'Lançamento atualizado' : 'Lançamento adicionado') + noutroMes);
+      toast('Lançamento adicionado' + noutroMes);
     } catch {
       toast('Erro ao salvar — tente novamente');
     }
@@ -104,20 +92,25 @@ export default function TxSection({ title, type, txs, color, categoriaPadrao }: 
     qc.invalidateQueries();
   }
 
-  async function remove(t: Transaction) {
-    if (t.grupo && confirm(`Excluir TODAS as ${t.parcelas} parcelas de "${t.descricao}" (inclusive as de outros meses)?\n\nOK = todas · Cancelar = escolher só esta`)) {
-      await deleteGrupo(t.grupo);
-      if (editing?.id === t.id) reset();
+  /** Confirma e exclui (uma parcela ou todas). Devolve true se excluiu. */
+  async function remove(t: Transaction): Promise<boolean> {
+    try {
+      if (t.grupo && confirm(`Excluir TODAS as ${t.parcelas} parcelas de "${t.descricao}" (inclusive as de outros meses)?\n\nOK = todas · Cancelar = escolher só esta`)) {
+        await deleteGrupo(t.grupo);
+        qc.invalidateQueries();
+        return true;
+      }
+      const aviso = t.grupo
+        ? `Excluir só a parcela ${t.parcela}/${t.parcelas} de "${t.descricao}"? As outras continuam.`
+        : `Excluir "${t.descricao}"?`;
+      if (!confirm(aviso)) return false;
+      await deleteTransaction(t.id);
       qc.invalidateQueries();
-      return;
+      return true;
+    } catch {
+      toast('Erro ao excluir — tente novamente');
+      return false;
     }
-    const aviso = t.grupo
-      ? `Excluir só a parcela ${t.parcela}/${t.parcelas} de "${t.descricao}"? As outras continuam.`
-      : `Excluir "${t.descricao}"?`;
-    if (!confirm(aviso)) return;
-    await deleteTransaction(t.id);
-    if (editing?.id === t.id) reset();
-    qc.invalidateQueries();
   }
 
   return (
@@ -132,10 +125,10 @@ export default function TxSection({ title, type, txs, color, categoriaPadrao }: 
             <tr>
               <th>Descrição</th>
               <th className="hide-mobile">{isEntrada ? 'Origem' : 'Categoria'}</th>
-              <th className="center hide-mobile">{isEntrada ? 'Data' : 'Vencimento'}</th>
+              <th className="center">{isEntrada ? 'Recebimento' : 'Vencimento'}</th>
               <th className="num">Valor</th>
               <th className="center">Status</th>
-              <th className="center" style={{ width: 80 }} />
+              <th className="center hide-mobile" style={{ width: 80 }} />
             </tr>
           </thead>
           <tbody>
@@ -143,23 +136,23 @@ export default function TxSection({ title, type, txs, color, categoriaPadrao }: 
             {ordenadas.map(t => (
               <tr key={t.id} className={t.pago ? 'paid' : ''}>
                 <td>
-                  {t.descricao}
+                  <button type="button" className="tx-nome" onClick={() => setSelecionado(t)} title="Abrir lançamento">{t.descricao}</button>
                   {t.parcelas && t.parcelas > 1 && <span className="parcela-tag">{t.parcela}/{t.parcelas}</span>}
                 </td>
                 <td className="hide-mobile">
                   <span className="badge">{t.categoria || (isEntrada ? '—' : 'Outros')}</span>
                   {t.cartao && <span className="badge cartao" title="Pago no cartão de crédito">💳 Cartão</span>}
                 </td>
-                <td className="center hide-mobile">{rotuloData(t)}</td>
+                <td className="center tx-data">{rotuloData(t)}</td>
                 <td className="num">{fmtBRL(Number(t.valor))}</td>
                 <td className="center">
                   <button className={`status-btn ${t.pago ? 'pago' : 'pendente'}`} onClick={() => toggle(t)}>
                     {t.pago ? (isEntrada ? 'Recebido' : 'Pago') : (isEntrada ? 'A receber' : 'Pendente')}
                   </button>
                 </td>
-                <td className="center" style={{ whiteSpace: 'nowrap' }}>
-                  <button className="icon-btn" title="Editar" onClick={() => startEdit(t)}>✎</button>
-                  <button className="icon-btn danger" title="Excluir" onClick={() => remove(t)}>✕</button>
+                <td className="center hide-mobile" style={{ whiteSpace: 'nowrap' }}>
+                  <button className="icon-btn" title="Editar" onClick={() => setSelecionado(t)}>✎</button>
+                  <button className="icon-btn danger" title="Excluir" onClick={() => { void remove(t); }}>✕</button>
                 </td>
               </tr>
             ))}
@@ -171,28 +164,27 @@ export default function TxSection({ title, type, txs, color, categoriaPadrao }: 
         <select className="f-cat" value={cat} onChange={e => setCat(e.target.value)} aria-label={isEntrada ? 'Origem' : 'Categoria'}>
           {categorias.map(c => <option key={c}>{c}</option>)}
         </select>
-        <input className="f-dia" type="date" value={dia} onChange={e => setDia(e.target.value)} disabled={editandoCartao && cartao}
-          aria-label={isEntrada ? 'Data do recebimento' : cartao ? 'Data da compra' : 'Data de vencimento'}
-          title={editandoCartao && cartao
-            ? 'A data da compra no cartão não muda — exclua e lance de novo para alterar'
-            : isEntrada ? 'Data do recebimento — o lançamento entra no mês desta data'
-              : cartao ? 'Data da compra — o fechamento do cartão define a fatura'
-                : 'Data de vencimento — o lançamento entra no mês desta data'} />
-        <input className="f-val" placeholder={!podeParcelar || editing || !(Number(parcelas) > 1) ? 'Valor (R$)' : cartao ? 'Valor total (R$)' : 'Valor de cada parcela'} value={valor} onChange={e => setValor(e.target.value)} autoComplete="off" />
+        <input className="f-dia" type="date" value={dia} onChange={e => setDia(e.target.value)} aria-label={isEntrada ? 'Data do recebimento' : cartao ? 'Data da compra' : 'Data de vencimento'}
+          title={isEntrada ? 'Data do recebimento — o lançamento entra no mês desta data'
+            : cartao ? 'Data da compra — o fechamento do cartão define a fatura'
+              : 'Data de vencimento — o lançamento entra no mês desta data'} />
+        <input className="f-val" placeholder={!podeParcelar || !(Number(parcelas) > 1) ? 'Valor (R$)' : cartao ? 'Valor total (R$)' : 'Valor de cada parcela'} value={valor} onChange={e => setValor(e.target.value)} autoComplete="off" />
         {!isEntrada && (
           <label className="f-check" title="Pago no cartão de crédito">
-            <input type="checkbox" checked={cartao} disabled={!!editing} onChange={e => setCartao(e.target.checked)} /> 💳 Cartão
+            <input type="checkbox" checked={cartao} onChange={e => setCartao(e.target.checked)} /> 💳 Cartão
           </label>
         )}
-        {podeParcelar && !editing && (
+        {podeParcelar && (
           <input className="f-dia" type="number" min={1} max={48} placeholder="Parcelas"
             title={isEntrada ? 'Número de parcelas — o cliente paga uma por mês, no mesmo dia da primeira (o valor é o de cada parcela)'
               : cartao ? 'Número de parcelas — cada uma entra numa fatura (o valor é o total da compra)' : 'Número de parcelas, uma por mês (o valor é o de cada parcela)'}
             aria-label="Número de parcelas" value={parcelas} onChange={e => setParcelas(e.target.value)} />
         )}
-        <button type="submit">{editing ? 'Salvar' : 'Adicionar'}</button>
-        {editing && <button type="button" className="btn-ghost" onClick={reset}>Cancelar</button>}
+        <button type="submit">Adicionar</button>
       </form>
+      {selecionado && (
+        <TxModal key={selecionado.id} tx={selecionado} month={month} onClose={() => setSelecionado(null)} onExcluir={remove} />
+      )}
     </div>
   );
 }
